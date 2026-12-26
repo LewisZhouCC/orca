@@ -63,12 +63,10 @@ export async function autoUpdateManagedOrcadEnvironment(
     const context = await resolveLinkedOrcadContext(managed.environment, managed.deployment)
     const record = context.activationRecord
     const bundled = await bundledManagedOrcadVersion(context.serverTarget)
-    const candidateVersion = await orcadForConnect(
-      context,
-      record,
-      bundled,
-      await installedFormOfOrcad(context, record, bundled)
-    )
+    const installed = await installedFormOfOrcad(context, record, bundled)
+    const candidateVersion = await orcadForConnect(context, record, bundled, installed)
+    // The terminal daemon belongs to the Node partner either way, so open terminals do not end up on a mixed pair.
+    const onlySwitchesRuntime = installed === record.active && candidateVersion !== installed
     const plan = planManagedOrcadAutoUpdate({
       record,
       candidateVersion,
@@ -82,6 +80,9 @@ export async function autoUpdateManagedOrcadEnvironment(
     let lockedSkip: ManagedOrcadAutoUpdateSkip | null = null
     try {
       const result = await runManagedOrcadUpdate(userDataPath, managed, context, {
+        ...(onlySwitchesRuntime
+          ? { force: 'live-terminals' as const, assessChatRestart: true }
+          : {}),
         // Another desktop may activate or stop a newer build during upload; recheck under the fence.
         admitRecord: (record) => {
           const locked = planManagedOrcadAutoUpdate({
