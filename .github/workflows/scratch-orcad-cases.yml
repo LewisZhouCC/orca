@@ -1,13 +1,13 @@
 # SCRATCH, never merged: paired server latency measurement on synthetic data
-name: scratch orcad jit
+name: scratch orcad cases
 on:
   push:
-    branches: [nwparker/scratch-server-bun-daemon]
+    branches: [nwparker/scratch-server-bun-daemon-cases]
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: scratch-server-bun-daemon
+  group: scratch-server-bun-daemon-cases
   cancel-in-progress: true
 env:
   ORCA_BACKGROUND_LAUNCH: '1'
@@ -43,46 +43,17 @@ jobs:
           B=config/scripts/orcad-distribution/server-bundle/build-orcad-bun.mjs
           n $B --target linux-x64-glibc --aot --out-dir out/orcad-aot; cat out/orcad-aot/.aot; du -sh out/orcad-aot
           bash lab/orcad-jit/slots.sh "$HOME/lab"
-      - name: Smoke every arm
+      - name: Build the next Bun version
         run: |
-          cd ~/lab; SETTLE_MS=3000 timeout 900 taskset -c 3 node perf.mjs 3 smoke.jsonl nodeA,nodeB,bund,today
-          cut -c1-160 smoke.jsonl; ! grep -q '"err"' smoke.jsonl; rm -rf runs
+          set -euo pipefail
+          sed -i "s/^\(export const ORCAD_BUN_DAEMON_SWITCH_FILENAME.*\)$/\1\nglobalThis.process?.env.LAB_NEXT_BUILD \&\& console.error('next')/" src/shared/remote-runtime/orcad-distribution/orcad-bun-daemon-switch.ts
+          git diff --stat -- src
+          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON config/scripts/orcad-distribution/server-bundle/build-orcad-bun.mjs --target linux-x64-glibc --aot --out-dir out/orcad-aot2
+          v=$(cat out/orcad-aot2/.version); test "$v" != "$(cat out/orcad-aot/.version)"
+          mkdir -p ~/lab/slots/next && cp -a out/orcad-aot2 ~/lab/slots/next/orcad-$v; ls ~/lab/slots/*
       - name: Switch, crash, hang and downgrade cases
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           cd ~/lab; gh release download v1.4.323 -R stablyai/orca -p 'orca-server-linux-x64.tar.gz' -D old || true
           mkdir -p old/x && tar xzf old/*.tar.gz -C old/x --strip-components=1 || true
-          export XDG_RUNTIME_DIR=/run/user/$(id -u); timeout 1500 node cases.mjs 2>&1 | tee cases.txt || true; rm -rf runs
-      - run: tar -C "$HOME" --zstd -cf "$HOME/lab.tar.zst" lab && ls -la "$HOME/lab.tar.zst"
-      - uses: actions/upload-artifact@v7
-        with: { name: lab, path: ~/lab.tar.zst, compression-level: 0, retention-days: 7 }
-  rounds:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 100
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6] } }
-    steps:
-      - uses: actions/checkout@v6
-        with: { persist-credentials: false, sparse-checkout: lab }
-      - uses: actions/setup-node@v6
-        with: { node-version: 24 }
-      - uses: actions/download-artifact@v8
-        with: { name: lab, path: ~/dl }
-      - run: tar -C "$HOME" --zstd -xf ~/dl/lab.tar.zst && cp lab/orcad-jit/*.mjs ~/lab/ && lscpu | grep -E 'Model name|^CPU\(s\)' && free -m
-      - name: Measure
-        env: { JOB_N: '${{ matrix.n }}' }
-        run: cd ~/lab && timeout 5400 taskset -c 3 node perf.mjs 75 "result-$JOB_N.jsonl" nodeA,nodeB,bund,today
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with: { name: 'result-${{ matrix.n }}', path: '~/lab/result-*.jsonl', retention-days: 14 }
-  gate:
-    needs: rounds
-    if: always() && needs.rounds.result != 'skipped'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with: { persist-credentials: false, sparse-checkout: lab }
-      - uses: actions/download-artifact@v8
-        with: { pattern: result-*, path: res, merge-multiple: true }
-      - run: python3 lab/orcad-jit/gate.py res/*.jsonl
+          export XDG_RUNTIME_DIR=/run/user/$(id -u); timeout 1500 node cases.mjs 2>&1 | tee cases.txt; test "${PIPESTATUS[0]}" = 0

@@ -55,7 +55,12 @@ class Host {
     const [node, dir] =
       kind === 'old'
         ? [
-            join(W, 'old/x/runtimes', readdirSync(join(W, 'old/x/runtimes'))[0], 'bin/node'),
+            join(
+              W,
+              'old/x/runtimes',
+              readdirSync(join(W, 'old/x/runtimes')).find((d) => d.startsWith('node-')),
+              'bin/node'
+            ),
             join(W, 'old/x/orcad')
           ]
         : [this.nodeBin, join(this.slots, `orcad-${this.P.node}`)]
@@ -303,11 +308,10 @@ const CASES = {
     x.on()
     await x.boot()
     const { shell } = await x.open()
-    const old = x.P.bun
     await x.stop()
-    const next = old.replace(/[a-f0-9]{12}$/, 'abcdefabcdef')
-    cpSync(join(x.slots, `orcad-${old}`), join(x.slots, `orcad-${next}`), { recursive: true })
-    writeFileSync(join(x.slots, `orcad-${next}`, '.version'), next)
+    const name = readdirSync(join(W, 'slots/next'))[0]
+    const next = name.slice('orcad-'.length)
+    cpSync(join(W, 'slots/next', name), join(x.slots, name), { recursive: true })
     const f = join(x.slots, 'orcad-runtime-fallback.json'),
       s = JSON.parse(readFileSync(f))
     s.pairs.push({ ...s.pairs[0], bun: next })
@@ -392,6 +396,39 @@ const CASES = {
     }
     eq('daemon', x.daemon().on, 'node')
     eq('reason', x.failure(), 'hung')
+  },
+  async hangNodeToday(x) {
+    await x.boot()
+    await x.open()
+    const { pid } = x.daemon()
+    process.kill(pid, 'SIGSTOP')
+    const ms = await waitFor(
+      async () => {
+        await Promise.race([x.open(), sleep(8000)])
+        return x.daemon().pid !== pid
+      },
+      150000,
+      'recovery from a hang'
+    ).catch((e) => e.message)
+    console.log('    in service, Node daemon:', ms)
+    eq('failure', x.failure(), null)
+  },
+  async failedBuildThenUpdate(x) {
+    x.on()
+    await x.boot('bun', { LAB_DAEMON: 'exit' })
+    eq('daemon', x.daemon().on, 'node')
+    const { shell } = await x.open()
+    await x.stop()
+    const name = readdirSync(join(W, 'slots/next'))[0]
+    cpSync(join(W, 'slots/next', name), join(x.slots, name), { recursive: true })
+    const f = join(x.slots, 'orcad-runtime-fallback.json'),
+      s = JSON.parse(readFileSync(f))
+    s.pairs.push({ ...s.pairs[0], bun: name.slice('orcad-'.length) })
+    writeFileSync(f, JSON.stringify(s))
+    x.P.bun = name.slice('orcad-'.length)
+    await x.boot()
+    await waitFor(() => x.daemon().on === 'bun', 30000, 'the next build tries Bun again')
+    eq('terminal', await x.survived(shell), true)
   },
   async reboot(x) {
     x.on()
